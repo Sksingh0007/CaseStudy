@@ -1,0 +1,74 @@
+version: "3.8"
+
+# ─── E-Commerce Multi-Tenant Stack ───────────────────────────────────────────
+# Services:
+#   - keycloak: Authentication server (http://localhost:8080)
+#   - backend:  FastAPI application (http://localhost:8000)
+#   - frontend: React/Vite dev server (http://localhost:3000)
+#
+# Quick start:
+#   docker-compose up --build
+#
+# Then visit: http://localhost:8080/admin to configure Keycloak
+# Default Keycloak admin: admin / admin (change in production!)
+
+services:
+  # ─── Keycloak ─────────────────────────────────────────────────────────────
+  keycloak:
+    image: quay.io/keycloak/keycloak:24.0.4
+    command: start-dev --import-realm
+    environment:
+      KEYCLOAK_ADMIN: admin
+      KEYCLOAK_ADMIN_PASSWORD: admin  # CONFIGURE: Change in production
+      KC_DB: dev-file  # Uses H2 in-memory for simplicity; use postgres in production
+    ports:
+      - "8080:8080"
+    volumes:
+      - ./keycloak/realm-export.json:/opt/keycloak/data/import/realm-export.json:ro
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/health/ready"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+
+  # ─── FastAPI Backend ───────────────────────────────────────────────────────
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    ports:
+      - "8000:8000"
+    environment:
+      DATABASE_URL: sqlite:///./ecommerce.db  # Stored in /app/ecommerce.db inside container
+      KEYCLOAK_SERVER_URL: http://keycloak:8080
+      KEYCLOAK_REALM: ecommerce
+      KEYCLOAK_CLIENT_ID: ecommerce-backend
+      KEYCLOAK_CLIENT_SECRET: vU200ROYmcp6RHfXJyMjDj7z8VYYVtWU  # CONFIGURE: Get from Keycloak admin
+    volumes:
+      - ./backend:/app  # Hot reload during development
+      - db_data:/app    # Persist SQLite database
+    depends_on:
+      keycloak:
+        condition: service_healthy
+    command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
+
+  # ─── React Frontend ────────────────────────────────────────────────────────
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    ports:
+      - "3000:3000"
+    environment:
+      VITE_KEYCLOAK_URL: http://localhost:8080  # Browser-accessible URL
+      VITE_KEYCLOAK_REALM: ecommerce
+      VITE_KEYCLOAK_CLIENT_ID: ecommerce-frontend
+      VITE_API_URL: http://localhost:8000
+    volumes:
+      - ./frontend:/app
+      - /app/node_modules  # Don't override installed node_modules
+    depends_on:
+      - backend
+
+volumes:
+  db_data:
